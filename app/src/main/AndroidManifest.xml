@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="택시미터 아케이드" android:icon="@drawable/ic_meter"
+        android:theme="@style/AppTheme" android:appCategory="game" android:allowBackup="false"
+        android:dataExtractionRules="@xml/no_backup"
+        android:resizeableActivity="true">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".CarActivity" android:exported="true" android:enabled="@bool/car_available">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.CAR_LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
