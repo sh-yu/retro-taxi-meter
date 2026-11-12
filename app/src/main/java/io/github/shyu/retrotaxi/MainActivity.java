@@ -1,8 +1,11 @@
 package io.github.shyu.retrotaxi;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -13,7 +16,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import android.location.LocationManager;
+import android.provider.Settings;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -24,50 +28,36 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.util.Locale;
-import java.util.Random;
 
 public class MainActivity extends Activity {
     static final int INK = 0xffe9f1f2, MUTED = 0xffa5b3bc, BG = 0xff0c1117;
-    private final Meter meter = new Meter();
+    private static final int GPS_PERMISSION = 11, NOTIFICATION_PERMISSION = 12;
+    private final Meter meter = TrackingService.METER;
     private final Handler clock = new Handler(Looper.getMainLooper());
-    private final Random random = new Random();
     private SharedPreferences settings;
     private FrameLayout viewport;
     private MeterDisplay display;
-    private TextView guide;
-    private Button challenge, result;
-    private final Button[] modeKeys = new Button[5], speedKeys = new Button[5];
+    private TextView guide, gpsStatus;
+    private Button fareTable, result;
+    private final Button[] modeKeys = new Button[5];
     private Era era;
     private boolean wide;
-    private int screenDp = 400, heightDp = 800, lastDisplayedBest;
-    private long lastTick;
-
-    protected boolean parkedGame() { return false; }
+    private int screenDp = 400, heightDp = 800;
+    private boolean starting;
 
     private final Runnable pulse = new Runnable() {
         @Override public void run() {
-            long now = SystemClock.elapsedRealtime();
-            int oldMode = meter.mode;
-            if (meter.running()) meter.tick((now - lastTick) / 1000.0);
-            lastTick = now;
-            if (oldMode != meter.mode) updateControls();
-            if (meter.running() && display != null) display.invalidate();
-            clock.postDelayed(this, 75);
+            if (meter.active || TrackingService.error != null) starting = false;
+            updateControls();
+            clock.postDelayed(this, 300);
         }
     };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        settings = getSharedPreferences("arcade", MODE_PRIVATE);
+        settings = getSharedPreferences("meter_settings", MODE_PRIVATE);
         int ordinal = settings.getInt("era", 1);
         era = Era.values()[Math.max(0, Math.min(ordinal, Era.values().length - 1))];
-        meter.best = lastDisplayedBest = settings.getInt("best", 0);
-        if (state != null) {
-            meter.mode = state.getInt("mode"); meter.speed = state.getInt("speed", 2);
-            meter.target = state.getInt("target"); meter.score = state.getInt("score");
-            meter.seconds = state.getDouble("seconds"); meter.km = state.getDouble("km");
-            meter.waiting = state.getDouble("waiting");
-        }
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         viewport = new FrameLayout(this);
@@ -95,19 +85,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        lastTick = SystemClock.elapsedRealtime();
         clock.post(pulse);
     }
 
     @Override protected void onPause() { clock.removeCallbacks(pulse); super.onPause(); }
-
-    @Override protected void onSaveInstanceState(Bundle out) {
-        super.onSaveInstanceState(out);
-        out.putInt("mode", meter.mode); out.putInt("speed", meter.speed);
-        out.putInt("target", meter.target); out.putInt("score", meter.score);
-        out.putDouble("seconds", meter.seconds); out.putDouble("km", meter.km);
-        out.putDouble("waiting", meter.waiting);
-    }
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -133,7 +114,7 @@ public class MainActivity extends Activity {
         b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
         b.setStateListAnimator(null);
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x6668f2cb), surface(top, bottom, border, radius), null));
-        if (Build.VERSION.SDK_INT >= 26) b.setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, TypedValue.COMPLEX_UNIT_SP);
+        b.setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1, TypedValue.COMPLEX_UNIT_SP);
         return b;
     }
 
@@ -154,10 +135,10 @@ public class MainActivity extends Activity {
 
         LinearLayout header = row();
         LinearLayout title = column();
-        TextView eyebrow = label("RETRO TAXI  /  ARCADE", 10, era.accent, true);
+        TextView eyebrow = label("RETRO TAXI  /  SEOUL", 10, era.accent, true);
         eyebrow.setLetterSpacing(.15f);
         if (!wide) { title.addView(eyebrow); gap(title, 6); }
-        title.addView(label("택시미터 아케이드", wide ? 21 : 25, INK, true));
+        title.addView(label("서울 택시미터", wide ? 21 : 25, INK, true));
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
         Button help = key("?", 0xff1b2630, 0xff121c25, 0xff304151, INK, 12);
         help.setContentDescription("사용 방법"); help.setOnClickListener(v -> showHelp());
@@ -214,37 +195,25 @@ public class MainActivity extends Activity {
             if (i > 0) p.setMarginStart(dp(4)); modes.addView(b, p); modeKeys[i] = b;
         }
         controls.addView(modes);
-        gap(controls, 7);
-        TextView speedLabel = label("가상 속도  /  km/h", 10, badgeInk, true); speedLabel.setLetterSpacing(.12f);
-        controls.addView(speedLabel); gap(controls, 5);
-        LinearLayout speeds = row();
-        for (int i = 0; i < speedKeys.length; i++) {
-            int which = i;
-            Button b = key(Integer.toString(Meter.SPEEDS[i]), 0xff26323a, 0xff111920, 0xff566872, INK, 7);
-            b.setContentDescription("가상 속도 " + Meter.SPEEDS[i] + "킬로미터 매시");
-            b.setOnClickListener(v -> { meter.speed = which; updateControls(); });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(48), 1);
-            if (i > 0) p.setMarginStart(dp(4)); speeds.addView(b, p); speedKeys[i] = b;
-        }
-        controls.addView(speeds);
+        gap(controls, 9);
+        LinearLayout gps = column();
+        gps.setPadding(dp(12), dp(9), dp(12), dp(9));
+        gps.setBackground(surface(0xff202b33, 0xff141d25, 0xff526270, 8));
+        TextView profile = label("서울 중형  /  GPS", 10, era.accent, true); profile.setLetterSpacing(.10f);
+        gps.addView(profile); gap(gps, 4);
+        gpsStatus = label("", 12, INK, false);
+        gpsStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        gps.addView(gpsStatus); controls.addView(gps, -1, -2);
         if (wide) controls.setGravity(Gravity.CENTER_VERTICAL);
         shell.addView(panel); frame.addView(shell);
 
         gap(frame, wide ? 7 : 13);
         LinearLayout actions = row();
-        challenge = key("목표 요금 게임", 0xff193638, 0xff102326, era.accent, era.accent, 9);
-        challenge.setOnClickListener(v -> {
-            if (meter.target != 0 && meter.running()) meter.reset();
-            else {
-                int index = random.nextInt(Meter.TARGETS.length);
-                if (Meter.TARGETS[index] == meter.target) index++;
-                meter.challenge(index); lastTick = SystemClock.elapsedRealtime();
-            }
-            updateControls();
-        });
-        result = key("요금표", 0xff1b2630, 0xff121a22, 0xff303c47, INK, 9);
+        fareTable = key("서울 중형 요금표", 0xff193638, 0xff102326, era.accent, era.accent, 9);
+        fareTable.setOnClickListener(v -> showFareTable());
+        result = key("정산 내역", 0xff1b2630, 0xff121a22, 0xff303c47, INK, 9);
         result.setOnClickListener(v -> showReceipt());
-        actions.addView(challenge, new LinearLayout.LayoutParams(0, dp(48), 2));
+        actions.addView(fareTable, new LinearLayout.LayoutParams(0, dp(48), 2));
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, dp(48), 1);
         rp.setMarginStart(dp(6)); actions.addView(result, rp); frame.addView(actions);
         gap(frame, wide ? 6 : 12);
@@ -259,51 +228,123 @@ public class MainActivity extends Activity {
     }
 
     private void mode(int which) {
-        if (which == 4 && meter.visibleMode() == 4) { showReceipt(); return; }
-        if (parkedGame() && !meter.running() && which >= 1 && which <= 3) return;
-        meter.select(which); lastTick = SystemClock.elapsedRealtime();
+        switch (which) {
+            case 0:
+                if (meter.active) new AlertDialog.Builder(this).setTitle("현재 측정을 취소할까요?")
+                    .setMessage("‘지불’을 누르면 요금을 정산할 수 있습니다.")
+                    .setNegativeButton("계속 측정", null)
+                    .setPositiveButton("빈차로 변경", (d, w) -> serviceAction(TrackingService.CANCEL)).show();
+                else { meter.reset(); TrackingService.error = null; }
+                break;
+            case 1:
+                if (meter.active) meter.cityOutside = false;
+                else requestStart();
+                break;
+            case 2:
+            case 3:
+                if (meter.active && !meter.cityOutside) new AlertDialog.Builder(this).setTitle("시계외 할증 +20%")
+                    .setMessage("서울 택시의 사업구역을 벗어난 할증 대상 구간에서만 켜세요. 구역으로 돌아오면 ‘주행’을 눌러 끕니다.")
+                    .setNegativeButton("취소", null)
+                    .setPositiveButton("할증 시작", (d, w) -> { meter.cityOutside = true; updateControls(); }).show();
+                break;
+            case 4:
+                if (meter.active) serviceAction(TrackingService.FINISH);
+                else if (meter.settled) showReceipt();
+                break;
+        }
         updateControls();
+    }
+
+    private void requestStart() {
+        if (starting) return;
+        if (!getSystemService(LocationManager.class).isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            new AlertDialog.Builder(this).setTitle("GPS 위치를 켜 주세요")
+                .setMessage("서울 택시미터는 휴대폰의 GPS로 속도와 거리를 측정합니다.")
+                .setNegativeButton("취소", null)
+                .setPositiveButton("위치 설정", (d, w) -> startActivity(new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))).show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, GPS_PERMISSION);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !settings.getBoolean("asked_notifications", false)) {
+            settings.edit().putBoolean("asked_notifications", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
+            return;
+        }
+        startTracking();
+    }
+
+    private void startTracking() {
+        starting = true; TrackingService.error = null;
+        try { startForegroundService(new Intent(this, TrackingService.class).setAction(TrackingService.START)); }
+        catch (IllegalStateException | SecurityException e) {
+            starting = false; TrackingService.error = "GPS를 시작할 수 없습니다. 앱을 열고 다시 시도해 주세요.";
+        }
+        updateControls();
+    }
+
+    private void serviceAction(String action) {
+        startService(new Intent(this, TrackingService.class).setAction(action));
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants);
+        if (requestCode == GPS_PERMISSION) {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) requestStart();
+            else new AlertDialog.Builder(this).setTitle("정확한 위치 권한이 필요합니다")
+                .setMessage("앱 권한에서 정확한 위치를 허용해야 GPS 속도와 거리를 측정할 수 있습니다.")
+                .setNegativeButton("닫기", null).setPositiveButton("앱 설정", (d, w) -> startActivity(new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName())))).show();
+        } else if (requestCode == NOTIFICATION_PERMISSION) startTracking();
     }
 
     private void updateControls() {
         if (guide == null) return;
-        boolean settled = meter.visibleMode() == 4;
+        int visible = meter.visibleMode();
         for (int i = 0; i < modeKeys.length; i++) {
-            boolean active = meter.visibleMode() == i;
+            boolean active = visible == i;
             modeKeys[i].setSelected(active);
             modeKeys[i].setAlpha(active ? 1f : .82f);
-            modeKeys[i].setEnabled(i == 0 || (i == 4 ? meter.running() || settled : !parkedGame() || meter.running()));
+            modeKeys[i].setEnabled(i == 0 || (i == 1 ? !starting : i == 4 ? meter.active || meter.settled
+                    : meter.active && !meter.cityOutside && (i == 2 || meter.band != 0)));
         }
-        for (int i = 0; i < speedKeys.length; i++) {
-            speedKeys[i].setSelected(meter.speed == i);
-            speedKeys[i].setTextColor(meter.speed == i ? era.accent : INK);
-        }
-        if (meter.best != lastDisplayedBest) {
-            settings.edit().putInt("best", meter.best).apply(); lastDisplayedBest = meter.best;
-        }
-        challenge.setText(meter.target == 0 ? "목표 요금 게임" : settled ? "다시 도전" : "게임 그만두기");
-        result.setText(settled ? "영수증" : "요금표");
-        if (meter.target != 0) guide.setText(settled ? "이번 점수 " + meter.score + "점  ·  최고 " + meter.best + "점"
-                : "45초 안에 목표 금액을 맞추고 ‘지불’을 누르세요.");
-        else guide.setText(parkedGame() ? "주차 중 게임  ·  목표 요금에 맞춰 정산하세요."
-                : "가상 주행 체험  ·  실제 요금이나 위치를 측정하지 않습니다.");
+        result.setEnabled(meter.settled);
+        String gps = TrackingService.error != null ? TrackingService.error : starting ? "GPS 시작 중"
+                : meter.active ? meter.hasFix ? "수신 중 · 실제 속도 및 거리 측정" : "신호 대기 · 요금 적산 일시 정지"
+                : meter.settled ? "측정 종료" : "대기 중 · ‘주행’으로 측정 시작";
+        if (!gps.contentEquals(gpsStatus.getText())) gpsStatus.setText(gps);
+        String message = meter.incomplete ? "GPS 미수신 구간이 제외되었습니다. 정산 금액을 확인하세요."
+                : meter.active && meter.cityOutside ? "시계외 +20% 적용 중 · 돌아오면 ‘주행’을 누르세요."
+                : meter.active && meter.band != 0 ? "한국시간 기준 심야 " + meter.band + "% 적용 중"
+                : "서울 중형택시 요금 기준 · 지인 간 정산 참고용";
+        if (!message.contentEquals(guide.getText())) guide.setText(message);
         display.invalidate();
     }
 
     private void showHelp() {
         new AlertDialog.Builder(this).setTitle("택시미터 사용 방법")
-            .setMessage("빈차: 초기화\n주행: 기본 요금\n할증: 기본 요금에 20% 추가\n복합: 기본 요금에 40% 추가\n지불: 요금 확정\n\n"
-                + "속도 버튼은 가상 속도를 바꿉니다. 목표 요금 게임에서는 45초 안에 목표에 맞춰 지불하세요. 정확히 맞추면 100점입니다.")
+            .setMessage("빈차: 초기화\n주행: GPS 측정 시작 또는 시계외 할증 끄기\n할증: 대상 구간의 시계외 할증 켜기\n복합: 심야 운행 중 시계외 할증 켜기\n지불: 측정 종료 및 정산\n\n"
+                + "심야는 한국 시각으로 자동 적용됩니다. GPS 수신이 약한 구간은 요금에 포함하지 않습니다. 위치 정보는 저장하거나 전송하지 않습니다.")
             .setPositiveButton("확인", null).show();
     }
 
     private void showReceipt() {
-        boolean settled = meter.visibleMode() == 4;
-        String message = settled ? String.format(Locale.KOREA,
-                "가상 거리  %.2f km\n경과 시간  %d초\n미터 요금  %,d원\n할증 금액  %,d원\n합계  %,d원",
-                meter.km, (int)meter.seconds, meter.fare(), meter.total() - meter.fare(), meter.total())
-            : "기본 2,400원 (1km 포함)\n추가 125m마다 100원\n정차 중 4초마다 100원\n할증 +20% / 복합 +40%\n\n아케이드용 가상 요금입니다.";
-        new AlertDialog.Builder(this).setTitle(settled ? "가상 영수증" : "시뮬레이션 요금표")
+        if (!meter.settled) return;
+        String message = String.format(Locale.KOREA,
+                "측정 거리  %.2f km\n경과 시간  %d초\n측정된 저속 시간  %d초\n기본 요금  %,d원\n추가 요금  %,d원\n정산 금액  %,d원",
+                meter.meters / 1000, (int)meter.seconds, (int)meter.lowSeconds, meter.base, meter.added, meter.total());
+        if (meter.incomplete || !meter.hasFix) message += "\n\nGPS가 수신되지 않은 구간은 제외했습니다.";
+        new AlertDialog.Builder(this).setTitle("정산 내역")
             .setMessage(message).setPositiveButton("확인", null).show();
+    }
+
+    private void showFareTable() {
+        new AlertDialog.Builder(this).setTitle("서울 중형택시 요금표")
+            .setMessage("주간 04–22시: 기본 4,800원, 추가 단가 100원\n심야 22–23시·02–04시: 기본 5,800원, 추가 단가 120원\n심야 23–02시: 기본 6,700원, 추가 단가 140원\n\n"
+                + "기본 1.6km · 거리 131m당 · 시속 15.72km 미만 시간 30초당\n할증 대상 시계외 구간 +20% (수동), 심야 중복 최대 60%\n통행료·호출료 별도. 서울특별시 공개 요금표 기준입니다.")
+            .setPositiveButton("확인", null).show();
     }
 }

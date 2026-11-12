@@ -11,6 +11,7 @@ import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.Locale;
@@ -33,11 +34,15 @@ final class MeterDisplay extends View {
     private final Era era;
     private final Meter meter;
     private Shader base, bloom, reflection;
+    private long lastFrame;
+    private double gait;
+
+    private boolean vfd() { return era != Era.TENS; }
 
     MeterDisplay(Context context, Meter meter, Era era) {
         super(context);
         this.era = era; this.meter = meter;
-        if (era != Era.NINETIES) setLayerType(View.LAYER_TYPE_SOFTWARE, null);
+        if (vfd()) setLayerType(View.LAYER_TYPE_SOFTWARE, null);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
 
@@ -61,7 +66,7 @@ final class MeterDisplay extends View {
         rounded(c, 0, 0, w, h, r, 0xff06090d);
         rect.set(s, s, w - s, h - s);
         paint.setColor(Color.WHITE); paint.setShader(base); c.drawRoundRect(rect, r, r, paint);
-        if (era != Era.NINETIES) {
+        if (vfd()) {
             paint.setShader(bloom); c.drawRoundRect(rect, r, r, paint);
             paint.setShader(null); paint.setColor(0x09000000);
             for (float y = 5 * s; y < h - 5 * s; y += 3 * s) c.drawRect(5 * s, y, w - 5 * s, y + s, paint);
@@ -74,7 +79,7 @@ final class MeterDisplay extends View {
         c.save(); c.translate(0, (h - 194 * s) / 2); c.scale(s, s);
         rounded(c, 14, 12, 74, 36, 5, withAlpha(era.accent, 40));
         type(c, Meter.LABELS[meter.visibleMode()], 44, 29, 13, era.accent, BOLD, Paint.Align.CENTER, false);
-        String speed = meter.velocity() + " km/h";
+        String speed = meter.active && !meter.hasFix ? "— km/h" : String.format(Locale.US, "%.1f km/h", meter.kmh);
         type(c, speed, width - 15, 29, 14, era.accent, MONO, Paint.Align.RIGHT, true);
         type(c, "미터 요금", 15, 58, 12, era.digits, BOLD, Paint.Align.LEFT, false);
         int total = meter.total();
@@ -87,21 +92,13 @@ final class MeterDisplay extends View {
         paint.setColor(withAlpha(era.digits, 58)); c.drawRect(rect, paint);
 
         int secondary = era == Era.TENS ? 0xffdfb6ff : era.accent;
-        if (meter.target != 0) {
-            type(c, "목표", 15, 152, 12, secondary, BOLD, Paint.Align.LEFT, false);
-            type(c, String.format(Locale.US, "%,d원", meter.target), 15, 174, 17, secondary, BOLD, Paint.Align.LEFT, true);
-            boolean settled = meter.visibleMode() == 4;
-            type(c, settled ? "점수" : "남은 시간", width - 15, 152, 12, era.accent, BOLD, Paint.Align.RIGHT, false);
-            type(c, (settled ? meter.score + "점" : meter.countdown() + "초"), width - 15, 174, 17, era.accent, BOLD, Paint.Align.RIGHT, true);
-        } else {
-            type(c, "가상 거리", 15, 152, 12, secondary, BOLD, Paint.Align.LEFT, false);
-            type(c, String.format(Locale.US, "%.2f km", meter.km), 15, 174, 16, secondary, MONO, Paint.Align.LEFT, true);
-            type(c, "경과 시간", width - 15, 152, 12, era.accent, BOLD, Paint.Align.RIGHT, false);
-            int seconds = (int)meter.seconds;
-            type(c, String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60), width - 15, 174,
-                    16, era.accent, MONO, Paint.Align.RIGHT, true);
-        }
-        drawTaxi(c, width / 2 - 17, 149, withAlpha(era.accent, 195));
+        type(c, "주행 거리", 15, 152, 12, secondary, BOLD, Paint.Align.LEFT, false);
+        type(c, String.format(Locale.US, "%.2f km", meter.meters / 1000.0), 15, 174, 16, secondary, MONO, Paint.Align.LEFT, true);
+        type(c, "경과 시간", width - 15, 152, 12, era.accent, BOLD, Paint.Align.RIGHT, false);
+        int seconds = (int)meter.seconds;
+        type(c, String.format(Locale.US, "%02d:%02d", seconds / 60, seconds % 60), width - 15, 174,
+                16, era.accent, MONO, Paint.Align.RIGHT, true);
+        drawHorse(c, width / 2 - 25, 142);
         c.restore();
     }
 
@@ -118,7 +115,7 @@ final class MeterDisplay extends View {
                 for (int k = 2; k < p.length; k += 2) path.lineTo(p[k], p[k + 1]);
                 path.close();
                 paint.setColor(on ? era.digits : withAlpha(era.digits, 24));
-                if (on && era == Era.NOUGHTS) paint.setShadowLayer(5f, 0, 0, era.digits);
+                if (on && vfd()) paint.setShadowLayer(era == Era.NOUGHTS ? 5f : 4f, 0, 0, era.digits);
                 c.drawPath(path, paint); paint.clearShadowLayer();
             }
             c.translate(41, 0);
@@ -126,16 +123,44 @@ final class MeterDisplay extends View {
         c.restore();
     }
 
-    private void drawTaxi(Canvas c, float x, float y, int color) {
-        c.save(); c.translate(x, y); paint.setColor(color); paint.setStrokeWidth(1.4f);
-        paint.setStyle(Paint.Style.STROKE);
-        path.rewind(); path.moveTo(4, 9); path.lineTo(8, 2); path.lineTo(25, 2);
-        path.lineTo(29, 9); path.lineTo(32, 12); path.lineTo(32, 21); path.lineTo(1, 21);
-        path.lineTo(1, 12); path.close(); c.drawPath(path, paint);
-        c.drawLine(4, 9, 29, 9, paint); c.drawLine(10, 18, 23, 18, paint);
-        c.drawLine(6, 21, 6, 25, paint); c.drawLine(27, 21, 27, 25, paint);
-        c.drawLine(13, 0, 20, 0, paint); paint.setStyle(Paint.Style.FILL);
-        c.drawCircle(6, 14, 1.5f, paint); c.drawCircle(27, 14, 1.5f, paint); c.restore();
+    private void drawHorse(Canvas c, float x, float y) {
+        boolean moving = meter.active && meter.hasFix && meter.kmh >= 1.2;
+        long now = SystemClock.uptimeMillis();
+        if (moving) {
+            double cyclesPerSecond = .85 + Math.min(meter.kmh, 110) * .022;
+            if (lastFrame != 0) gait = (gait + Math.min(now - lastFrame, 90) * .001 * cyclesPerSecond * Math.PI * 2) % (Math.PI * 2);
+            lastFrame = now; postInvalidateDelayed(40);
+        } else { lastFrame = 0; gait = 0; }
+        float bounce = moving ? (float)(Math.cos(gait * 2) * 1.15) : 0;
+        c.save(); c.translate(x, y + bounce);
+        paint.setColor(era.accent); paint.setStrokeWidth(1.65f);
+        paint.setStrokeCap(Paint.Cap.ROUND); paint.setStrokeJoin(Paint.Join.ROUND); paint.setStyle(Paint.Style.STROKE);
+        if (vfd()) paint.setShadowLayer(3f, 0, 0, withAlpha(era.accent, 205));
+
+        // Offset fore and hind legs for a recognizable gallop rather than sliding the whole icon.
+        horseLeg(c, 13, 22, false, moving ? gait + 2.4 : 0, moving);
+        horseLeg(c, 33, 22, true, moving ? gait + 1.8 : 0, moving);
+        path.rewind(); path.moveTo(10, 15);
+        path.cubicTo(4, 13, 5, 24, 0, 23);
+        path.moveTo(9, 19); path.cubicTo(10, 13, 15, 11, 21, 12);
+        path.cubicTo(26, 13, 31, 13, 34, 10); path.lineTo(38, 5);
+        path.lineTo(38, 1); path.lineTo(41, 4); path.lineTo(43, 1); path.lineTo(43, 6);
+        path.lineTo(49, 11); path.lineTo(48, 14); path.lineTo(43, 13); path.lineTo(40, 12);
+        path.cubicTo(39, 19, 36, 24, 31, 24); path.lineTo(17, 23); path.cubicTo(12, 24, 10, 22, 9, 19);
+        c.drawPath(path, paint);
+        horseLeg(c, 16, 23, false, gait, moving);
+        horseLeg(c, 35, 22, true, gait + .95, moving);
+        paint.setStyle(Paint.Style.FILL); c.drawCircle(43, 8, .9f, paint); paint.clearShadowLayer();
+        paint.setStrokeCap(Paint.Cap.BUTT); paint.setStrokeJoin(Paint.Join.MITER); c.restore();
+    }
+
+    private void horseLeg(Canvas c, float x, float y, boolean front, double phase, boolean moving) {
+        float swing = moving ? (float)Math.sin(phase) * 8f : (front ? 1.5f : -1.5f);
+        float lift = moving ? Math.max(0, (float)Math.cos(phase)) * 4.5f : 0;
+        path.rewind(); path.moveTo(x, y);
+        path.lineTo(x + swing * .65f + (front ? 1 : -2), y + 5 - lift * .35f);
+        path.lineTo(x + swing, y + 11 - lift);
+        path.rLineTo(2.4f, 0); c.drawPath(path, paint);
     }
 
     private void rounded(Canvas c, float left, float top, float right, float bottom, float r, int color) {
@@ -146,7 +171,7 @@ final class MeterDisplay extends View {
                       Paint.Align align, boolean glow) {
         paint.setTypeface(font == null ? NORMAL : font); paint.setTextSize(size); paint.setTextAlign(align);
         paint.setColor(color);
-        if (glow && era != Era.NINETIES) paint.setShadowLayer(size > 30 ? 8f : 3f, 0, 0, withAlpha(color, 170));
+        if (glow && vfd()) paint.setShadowLayer(size > 30 ? 8f : 3f, 0, 0, withAlpha(color, 170));
         c.drawText(value, x, y, paint); paint.clearShadowLayer();
     }
 
@@ -154,9 +179,7 @@ final class MeterDisplay extends View {
 
     @Override public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfo(info);
-        String target = meter.target == 0 ? "" : ", 목표 " + meter.target + "원, " +
-                (meter.visibleMode() == 4 ? "점수 " + meter.score + "점" : "남은 시간 " + meter.countdown() + "초");
-        info.setContentDescription(Meter.LABELS[meter.visibleMode()] + ", 요금 " + meter.total() + "원, 속도 "
-                + meter.velocity() + "킬로미터 매시" + target);
+        String speed = meter.active && !meter.hasFix ? ", GPS 신호 대기" : String.format(Locale.KOREA, ", 속도 %.1f킬로미터 매시", meter.kmh);
+        info.setContentDescription(Meter.LABELS[meter.visibleMode()] + ", 요금 " + meter.total() + "원" + speed);
     }
 }
