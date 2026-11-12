@@ -17,7 +17,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service android:name=".TrackingService" android:exported="false"
+        <service android:name="io.github.shyu.retrotaxi.TrackingService" android:exported="false"
             android:foregroundServiceType="location" />
     </application>
 </manifest>

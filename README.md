@@ -14,7 +14,15 @@
 3. 서울 택시의 사업구역을 벗어나 할증이 적용되는 구간에서는 **할증**(주간 또는 심야)이나 **복합**(심야)을 누릅니다. 돌아오면 **주행**을 눌러 시계외 할증을 끕니다. 공동사업구역 등 예외를 확인한 후 해당 구간에서만 사용하세요.
 4. **지불**을 눌러 측정을 끝내고 **정산 내역**을 확인합니다. **빈차**는 미터를 초기화합니다.
 
-GPS 신호가 끊기거나 정확도가 낮은 구간은 요금에서 제외됩니다. 위치 및 이동 경로를 저장하거나 외부로 전송하지 않습니다. 독립형 택시미터는 [Android Auto 지원 범주](https://developer.android.com/training/cars)에 포함되지 않아 휴대폰 화면에서 사용합니다.
+GPS 신호가 끊기거나 정확도가 낮은 구간은 요금에서 제외됩니다. 위치 및 이동 경로를 저장하거나 외부로 전송하지 않습니다.
+
+## Android Auto IoT 시험판
+
+[시험판 릴리스](https://github.com/sh-yu/retro-taxi-meter/releases/tag/v1.1.0-auto-preview.1)의 APK는 휴대폰용 앱과 별도로 설치됩니다. 시험판의 휴대폰 앱에서 정확한 위치를 허용하고 **차량 조작 준비**를 누르면 Android Auto 화면에서 **주행**과 **지불**을 누를 수 있습니다. 차량 화면에는 미터 요금과 GPS 상태가 표시되며, VFD 테마와 상세 정산은 휴대폰 화면에서 볼 수 있습니다. 준비 해제는 휴대폰의 앱 또는 알림에서 할 수 있습니다.
+
+Google Desktop Head Unit에서 런처 실행, 주행 시작, 요금 및 GPS 대기 상태 표시, 지불과 정산 표시를 확인했습니다. 실차 동작은 확인하지 못했습니다. 이 시험판은 IoT 템플릿을 사용하며 Google Play 심사를 거치지 않았습니다. 실제 차량에서 Android for Cars App Library 앱을 시험하려면 [Google의 실차 테스트 안내](https://developer.android.com/training/cars/testing#test_in_real_vehicles)에 나온 Google Play 내부 앱 공유 또는 내부 테스트 트랙 같은 신뢰된 설치 경로가 필요합니다. GitHub APK나 ‘알 수 없는 소스’ 설정만으로 실차에서 표시된다고 보장할 수 없습니다.
+
+시험판은 `gradlew.bat :app:assembleAutoPreview :app:lintAutoPreview`로 빌드하고 `scripts/sign-release.ps1 -AutoPreview`로 서명합니다.
 
 ## 요금 기준
 

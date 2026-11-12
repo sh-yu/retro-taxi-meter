@@ -1,7 +1,8 @@
 param(
     [string]$AndroidSdk = $env:ANDROID_HOME,
     [string]$JavaHome = $env:JAVA_HOME,
-    [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RetroTaxiArcade/signing')
+    [string]$SigningDirectory = (Join-Path $env:LOCALAPPDATA 'RetroTaxiArcade/signing'),
+    [switch]$AutoPreview
 )
 
 $ErrorActionPreference = 'Stop'
@@ -9,8 +10,10 @@ if (!$AndroidSdk) { $AndroidSdk = Join-Path $env:LOCALAPPDATA 'Android/Sdk' }
 if (!$JavaHome) { $JavaHome = 'C:/Program Files/Android/Android Studio/jbr' }
 $tools = Join-Path $AndroidSdk 'build-tools/36.0.0'
 $root = Split-Path -Parent $PSScriptRoot
-$unsigned = Join-Path $root 'app/build/outputs/apk/release/app-release-unsigned.apk'
-if (!(Test-Path -LiteralPath $unsigned)) { throw 'Run :app:assembleRelease first.' }
+$variant = if ($AutoPreview) { 'autoPreview' } else { 'release' }
+$task = if ($AutoPreview) { 'assembleAutoPreview' } else { 'assembleRelease' }
+$unsigned = Join-Path $root "app/build/outputs/apk/$variant/app-$variant-unsigned.apk"
+if (!(Test-Path -LiteralPath $unsigned)) { throw "Run :app:$task first." }
 $dist = (New-Item -ItemType Directory -Force -Path (Join-Path $root 'dist')).FullName
 $signDir = (New-Item -ItemType Directory -Force -Path $SigningDirectory).FullName
 $keystore = Join-Path $signDir 'retro-taxi-release.p12'
@@ -18,8 +21,8 @@ $password = Join-Path $signDir 'password.xml'
 if ((Test-Path $keystore) -ne (Test-Path $password)) {
     throw 'Restore the existing release keystore or its password file before signing.'
 }
-$aligned = Join-Path $dist 'aligned-unsigned.tmp'
-$apk = Join-Path $dist 'retro-taxi-meter.apk'
+$aligned = Join-Path $dist "$variant-aligned-unsigned.tmp"
+$apk = Join-Path $dist $(if ($AutoPreview) { 'retro-taxi-meter-auto-preview.apk' } else { 'retro-taxi-meter.apk' })
 $oldJavaHome = $env:JAVA_HOME
 $env:JAVA_HOME = $JavaHome
 try {

@@ -1,6 +1,7 @@
 package io.github.shyu.retrotaxi;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -8,9 +9,11 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -20,8 +23,10 @@ import java.util.Locale;
 
 public final class TrackingService extends Service implements LocationListener {
     static final String START = "start", FINISH = "finish", CANCEL = "cancel";
+    static final String ARM = "arm", DISARM = "disarm";
     static final Meter METER = new Meter(); // Activity and service run on the same main thread.
     static String error;
+    private static TrackingService current;
     private static final String CHANNEL = "taxi_gps";
     private static final int ID = 501;
     private static final long MAX_GAP_NS = 8_000_000_000L;
@@ -29,6 +34,17 @@ public final class TrackingService extends Service implements LocationListener {
     private LocationManager gps;
     private Location previous;
     private long startElapsed;
+    private boolean armed;
+
+    static boolean isArmed() { return current != null && current.armed; }
+
+    static void startFromCar() {
+        if (isArmed()) current.startRide();
+    }
+
+    static void finishFromCar() {
+        if (current != null && METER.active) current.endRide(false);
+    }
 
     private final Runnable status = new Runnable() {
         @Override public void run() {
@@ -46,15 +62,17 @@ public final class TrackingService extends Service implements LocationListener {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
-        if (CANCEL.equals(action)) {
-            METER.reset(); error = null; stopSelf(); return START_NOT_STICKY;
+        if (CANCEL.equals(action) || FINISH.equals(action)) {
+            endRide(CANCEL.equals(action));
+            return START_NOT_STICKY;
         }
-        if (FINISH.equals(action)) {
-            if (METER.active) { updateElapsed(); METER.finish(); }
-            stopSelf(); return START_NOT_STICKY;
+        if (DISARM.equals(action)) {
+            armed = false;
+            if (METER.active) publishNotification(); else stopSelf();
+            return START_NOT_STICKY;
         }
-        if (!START.equals(action)) { stopSelf(); return START_NOT_STICKY; }
-        if (METER.active) return START_NOT_STICKY;
+        boolean prepare = BuildConfig.CAR_PREVIEW && ARM.equals(action);
+        if (!START.equals(action) && !prepare) { stopSelf(); return START_NOT_STICKY; }
         error = null;
         gps = getSystemService(LocationManager.class);
         try {
@@ -62,32 +80,76 @@ public final class TrackingService extends Service implements LocationListener {
                 throw new SecurityException("Precise location not granted");
             NotificationChannel channel = new NotificationChannel(CHANNEL, "택시미터 GPS 측정", NotificationManager.IMPORTANCE_LOW);
             getSystemService(NotificationManager.class).createNotificationChannel(channel);
+            armed |= prepare;
+            enterForeground();
+            current = this;
+            if (!prepare) startRide();
+        } catch (SecurityException | IllegalArgumentException e) {
+            error = "GPS를 시작할 수 없습니다. 정확한 위치 권한을 확인해 주세요.";
+            stopSelf();
+        }
+        return START_NOT_STICKY;
+    }
+
+    @SuppressLint("ForegroundServiceType") // The merged preview manifest also declares this service as location.
+    private void enterForeground() {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+        } else {
+            startForeground(ID, notification());
+        }
+    }
+
+    private void startRide() {
+        if (METER.active) return;
+        error = null;
+        if (!gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+            error = "휴대폰 설정에서 위치를 켜 주세요.";
+            if (!armed) stopSelf();
+            return;
+        }
+        try {
+            gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
             METER.start(System.currentTimeMillis());
             startElapsed = SystemClock.elapsedRealtime();
-            startForeground(ID, notification());
-            if (!gps.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                error = "휴대폰 설정에서 위치를 켜 주세요."; METER.reset(); stopSelf(); return START_NOT_STICKY;
-            }
-            gps.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper());
             handler.post(status);
         } catch (SecurityException | IllegalArgumentException e) {
             error = "GPS를 시작할 수 없습니다. 정확한 위치 권한을 확인해 주세요.";
-            METER.reset(); stopSelf();
+            if (!armed) stopSelf();
         }
-        return START_NOT_STICKY;
+    }
+
+    private void endRide(boolean cancel) {
+        stopLocationUpdates();
+        if (cancel) { METER.reset(); error = null; }
+        else if (METER.active) { updateElapsed(); METER.finish(); }
+        if (armed) publishNotification(); else stopSelf();
+    }
+
+    private void stopLocationUpdates() {
+        handler.removeCallbacks(status);
+        if (gps != null) gps.removeUpdates(this);
+        previous = null;
+    }
+
+    private void publishNotification() {
+        getSystemService(NotificationManager.class).notify(ID, notification());
     }
 
     private Notification notification() {
         PendingIntent open = PendingIntent.getActivity(this, 0,
             new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE);
-        PendingIntent finish = PendingIntent.getService(this, 1,
-            new Intent(this, TrackingService.class).setAction(FINISH), PendingIntent.FLAG_IMMUTABLE);
-        String detail = !METER.hasFix ? "GPS 신호 대기 · 거리 및 시간 요금 적산 일시 정지"
+        boolean active = METER.active;
+        PendingIntent finish = PendingIntent.getService(this, active ? 1 : 2,
+            new Intent(this, TrackingService.class).setAction(active ? FINISH : DISARM), PendingIntent.FLAG_IMMUTABLE);
+        String detail = !active ? "Android Auto 화면에서 주행을 시작할 수 있습니다."
+            : !METER.hasFix ? "GPS 신호 대기 · 거리 및 시간 요금 적산 일시 정지"
             : String.format(Locale.KOREA, "%,d원 · %.2f km", METER.total(), METER.meters / 1000);
         return new Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("서울 택시미터 측정 중").setContentText(detail).setContentIntent(open)
+            .setContentTitle(active ? "서울 택시미터 측정 중" : "서울 택시미터 차량 조작 준비됨")
+            .setContentText(detail).setContentIntent(open)
             .setOnlyAlertOnce(true).setOngoing(true).setVisibility(Notification.VISIBILITY_PRIVATE)
-            .addAction(new Notification.Action.Builder(null, "지불 · 측정 종료", finish).build()).build();
+            .addAction(new Notification.Action.Builder(null, active ? "지불 · 측정 종료" : "준비 해제", finish).build()).build();
     }
 
     private void updateElapsed() { METER.seconds = (SystemClock.elapsedRealtime() - startElapsed) / 1000.0; }
@@ -132,8 +194,8 @@ public final class TrackingService extends Service implements LocationListener {
     @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
 
     @Override public void onDestroy() {
-        handler.removeCallbacks(status);
-        if (gps != null) gps.removeUpdates(this);
+        if (current == this) current = null;
+        stopLocationUpdates();
         if (METER.active) { updateElapsed(); METER.loseFix(); METER.finish(); }
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();

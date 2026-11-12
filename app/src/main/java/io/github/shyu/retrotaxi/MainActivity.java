@@ -38,16 +38,17 @@ public class MainActivity extends Activity {
     private FrameLayout viewport;
     private MeterDisplay display;
     private TextView guide, gpsStatus;
-    private Button fareTable, result;
+    private Button fareTable, result, carReady;
     private final Button[] modeKeys = new Button[5];
     private Era era;
     private boolean wide;
     private int screenDp = 400, heightDp = 800;
     private boolean starting;
+    private String requestedServiceAction = TrackingService.START;
 
     private final Runnable pulse = new Runnable() {
         @Override public void run() {
-            if (meter.active || TrackingService.error != null) starting = false;
+            if (meter.active || TrackingService.isArmed() || TrackingService.error != null) starting = false;
             updateControls();
             clock.postDelayed(this, 300);
         }
@@ -55,6 +56,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) requestedServiceAction = state.getString("serviceAction", TrackingService.START);
         settings = getSharedPreferences("meter_settings", MODE_PRIVATE);
         int ordinal = settings.getInt("era", 1);
         era = Era.values()[Math.max(0, Math.min(ordinal, Era.values().length - 1))];
@@ -89,6 +91,11 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() { clock.removeCallbacks(pulse); super.onPause(); }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString("serviceAction", requestedServiceAction);
+    }
 
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private LinearLayout column() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
@@ -216,6 +223,15 @@ public class MainActivity extends Activity {
         actions.addView(fareTable, new LinearLayout.LayoutParams(0, dp(48), 2));
         LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(0, dp(48), 1);
         rp.setMarginStart(dp(6)); actions.addView(result, rp); frame.addView(actions);
+        if (BuildConfig.CAR_PREVIEW) {
+            gap(frame, 6);
+            carReady = key("차량 조작 준비", 0xff1b2630, 0xff121a22, 0xff303c47, INK, 9);
+            carReady.setOnClickListener(v -> {
+                if (TrackingService.isArmed()) serviceAction(TrackingService.DISARM);
+                else requestStart(TrackingService.ARM);
+            });
+            frame.addView(carReady, -1, dp(48));
+        }
         gap(frame, wide ? 6 : 12);
         guide = label("", 12, MUTED, false); guide.setLineSpacing(dp(3), 1f);
         guide.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
@@ -238,7 +254,7 @@ public class MainActivity extends Activity {
                 break;
             case 1:
                 if (meter.active) meter.cityOutside = false;
-                else requestStart();
+                else requestStart(TrackingService.START);
                 break;
             case 2:
             case 3:
@@ -255,8 +271,9 @@ public class MainActivity extends Activity {
         updateControls();
     }
 
-    private void requestStart() {
+    private void requestStart(String action) {
         if (starting) return;
+        requestedServiceAction = action;
         if (!getSystemService(LocationManager.class).isProviderEnabled(LocationManager.GPS_PROVIDER)) {
             new AlertDialog.Builder(this).setTitle("GPS 위치를 켜 주세요")
                 .setMessage("서울 택시미터는 휴대폰의 GPS로 속도와 거리를 측정합니다.")
@@ -274,12 +291,12 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATION_PERMISSION);
             return;
         }
-        startTracking();
+        startTracking(action);
     }
 
-    private void startTracking() {
+    private void startTracking(String action) {
         starting = true; TrackingService.error = null;
-        try { startForegroundService(new Intent(this, TrackingService.class).setAction(TrackingService.START)); }
+        try { startForegroundService(new Intent(this, TrackingService.class).setAction(action)); }
         catch (IllegalStateException | SecurityException e) {
             starting = false; TrackingService.error = "GPS를 시작할 수 없습니다. 앱을 열고 다시 시도해 주세요.";
         }
@@ -293,12 +310,13 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(requestCode, permissions, grants);
         if (requestCode == GPS_PERMISSION) {
-            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) requestStart();
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
+                requestStart(requestedServiceAction);
             else new AlertDialog.Builder(this).setTitle("정확한 위치 권한이 필요합니다")
                 .setMessage("앱 권한에서 정확한 위치를 허용해야 GPS 속도와 거리를 측정할 수 있습니다.")
                 .setNegativeButton("닫기", null).setPositiveButton("앱 설정", (d, w) -> startActivity(new Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + getPackageName())))).show();
-        } else if (requestCode == NOTIFICATION_PERMISSION) startTracking();
+        } else if (requestCode == NOTIFICATION_PERMISSION) startTracking(requestedServiceAction);
     }
 
     private void updateControls() {
@@ -312,6 +330,11 @@ public class MainActivity extends Activity {
                     : meter.active && !meter.cityOutside && (i == 2 || meter.band != 0)));
         }
         result.setEnabled(meter.settled);
+        if (carReady != null) {
+            String readiness = TrackingService.isArmed() ? "차량 조작 준비 해제" : "차량 조작 준비";
+            if (!readiness.contentEquals(carReady.getText())) carReady.setText(readiness);
+            carReady.setEnabled(!starting);
+        }
         String gps = TrackingService.error != null ? TrackingService.error : starting ? "GPS 시작 중"
                 : meter.active ? meter.hasFix ? "수신 중 · 실제 속도 및 거리 측정" : "신호 대기 · 요금 적산 일시 정지"
                 : meter.settled ? "측정 종료" : "대기 중 · ‘주행’으로 측정 시작";
